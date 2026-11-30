@@ -20,7 +20,7 @@ aside h2{display:block}
   main{grid-template:"mode" auto "side" auto "board" minmax(300px,1fr) "tools" auto "note" auto / minmax(0,1fr)}
   aside{display:block;padding:6px 10px}
   #settingsPanel{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;align-items:center}
-  #add,#conditions,#redraw,.divider,.gestures,aside h3{grid-column:1/-1}
+  #add,#conditions,.divider,.gestures,aside h3{grid-column:1/-1}
   #conditions{display:grid;margin:0}
   #conditions:empty{display:none}
   .modes{gap:4px}.modes button{padding:5px 9px;font-size:15px}
@@ -34,7 +34,6 @@ aside h2{display:block}
 <div id="settingsPanel">
 <button class="add" id="add">＋ 条件を追加</button>
 <div id="conditions"></div>
-<button class="primary full" id="redraw">図形を表示</button>
 <div class="divider"></div>
 <h3>操作</h3><div class="gestures" role="group" aria-label="作図面の操作"><button id="editMode" aria-pressed="true">変形・移動</button><button id="rotateMode" aria-pressed="false">回転</button></div><div class="divider"></div>
 <h3>表示</h3>
@@ -296,6 +295,12 @@ function drawing(p,v,interactive=false,small=false){
   const ink='#225eae',font=small?12:16;
   const occupied=[],lengthLabels=[];
   let out='<polygon '+(interactive?'data-body="" tabindex="0" role="button" aria-label="図形全体。矢印キーで移動、回転モードでは左右キーで回転" ':'')+'points="'+pts.map(q=>q.join(',')).join(' ')+'" fill="#5195ec" fill-opacity=".06" stroke="'+ink+'" stroke-width="'+(small?3.5:5.5)+'" stroke-linejoin="round"/>';
+  function rightMark(origin,u,w,size){
+    const first=shift(origin,u,size),last=shift(origin,w,size),corner=shift(first,w,size);
+    const [l,r,t,b]=bounds([first,corner,last]);
+    occupied.push([l-3,r+3,t-3,b+3]);
+    return '<path data-right-mark="" d="M'+first.join(' ')+' L'+corner.join(' ')+' L'+last.join(' ')+'" fill="none" stroke="'+ink+'" stroke-width="'+(small?1.8:2.5)+'" stroke-linejoin="round" pointer-events="none"/>';
+  }
   if(n===4 && s.cs.some(c=>c.t==='diagonalLength'||c.t==='perpendicular')){
     for(let i=0;i<2;i++){
       const a=pts[i],b=pts[i+2];
@@ -304,6 +309,17 @@ function drawing(p,v,interactive=false,small=false){
         const pos=shift(a,[(b[0]-a[0]),(b[1]-a[1])],0.27);
         lengthLabels.push({text:diagonal(i)+' '+fmt(m.diagonalLengths[i])+' cm',font:font-1,anchor:pos,normal:[0,0],clearance:0});
       }
+    }
+    if(Math.abs(Geometry.error(m,{t:'perpendicular'}))<1e-8){
+      // Project B onto AC. Its projection is the intersection of the perpendicular diagonals.
+      const [a,b,c,d]=pts,u=unit(c[0]-a[0],c[1]-a[1]);
+      const projection=(b[0]-a[0])*u[0]+(b[1]-a[1])*u[1];
+      const crossing=shift(a,u,projection);
+      const distance=q=>Math.hypot(q[0]-crossing[0],q[1]-crossing[1]);
+      const farAC=distance(a)>distance(c)?a:c,farBD=distance(b)>distance(d)?b:d;
+      const ray=q=>unit(q[0]-crossing[0],q[1]-crossing[1]);
+      const size=Math.min(small?9:16,Math.min(distance(farAC),distance(farBD))*.28);
+      out+=rightMark(crossing,ray(farAC),ray(farBD),size);
     }
   }
   const edgeGroups=Array.from({length:n},(_,i)=>i);
@@ -346,10 +362,17 @@ function drawing(p,v,interactive=false,small=false){
       lengthLabels.push({text:fmt(m.lengths[i])+' cm',font,anchor:centerOfEdge,normal,clearance:arrows?arrowSize*.7+(small?5:8):6,edge:i});
     }
     const radius=Math.min(small?14:26,v.scale*m.lengths[i]*.22,v.scale*m.lengths[(i+n-1)%n]*.22);
+    const isRight=Math.abs(m.angles[i]-90)<1e-6;
+    if(isRight){
+      const size=Math.min(small?10:18,radius*.78);
+      out+=rightMark(a,back,d,size);
+    }
     if($('angles').checked){
       if(interactive)out+='<g data-angle="'+i+'">';
-      const from=shift(a,back,radius),to=shift(a,d,radius);
-      out+='<path d="M'+from.join(' ')+' A'+radius+' '+radius+' 0 0 '+(turns>0?0:1)+' '+to.join(' ')+'" fill="none" stroke="#a56b25" stroke-width="1.5"/>';
+      if(!isRight){
+        const from=shift(a,back,radius),to=shift(a,d,radius);
+        out+='<path d="M'+from.join(' ')+' A'+radius+' '+radius+' 0 0 '+(turns>0?0:1)+' '+to.join(' ')+'" fill="none" stroke="#a56b25" stroke-width="1.5"/>';
+      }
       const bis=unit(d[0]+back[0],d[1]+back[1]),pos=shift(a,bis,radius+(small?9:14));
       out+=label(fmt(m.angles[i])+'°',...pos,font-1,'#905817');
       if(interactive)out+='</g>';
@@ -384,22 +407,13 @@ function renderConditions(){
     del.onclick=()=>{s.cs.splice(i,1);apply()};row.append(edit,del);$('conditions').append(row);
   });
 }
-function apply(redraw=false){
+function apply(){
   drag=null;
   const result=Geometry.generate(s.n,s.cs);
   s.issue=result.issue;
-  if(result.figures.length){
-    const measured=Geometry.measure(s.p);
-    if(redraw){
-      const current=result.figures.findIndex(p=>{
-        const candidate=Geometry.measure(p);
-        return candidate.lengths.every((length,i)=>Math.abs(Math.log(length/measured.lengths[i]))<1e-6)
-          && candidate.angles.every((angle,i)=>Math.abs(angle-measured.angles[i])<1e-5);
-      });
-      s.p=copy(result.figures[(current+1)%result.figures.length]);
-    }else if(!s.cs.every(c=>Math.abs(Geometry.error(measured,c))<1e-8)){
-      s.p=copy(result.figures[0]);
-    }
+  const measured=Geometry.measure(s.p);
+  if(result.figures.length && !s.cs.every(c=>Math.abs(Geometry.error(measured,c))<1e-8)){
+    s.p=copy(result.figures[0]);
   }
   renderConditions();resize();
 }
@@ -536,7 +550,6 @@ function editor(index=null,preset=null){
   };
 }
 $('add').onclick=()=>editor();
-$('redraw').onclick=()=>apply(true);
 for(const btn of document.querySelectorAll('[data-n]'))btn.onclick=()=>{
   if(+btn.dataset.n===s.n)return;drag=null;s=models[+btn.dataset.n];
   document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.n===s.n)));renderConditions();resize();
