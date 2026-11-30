@@ -314,7 +314,7 @@ function drawing(p,v,interactive=false,small=false){
       const tip=shift(center,arrowDirection,arrowSize*.5);
       const tail=shift(center,arrowDirection,-arrowSize*.5);
       const wing=arrowSize*.7;
-      out+='<path data-parallel-mark="" d="M'+shift(tail,normal,-wing).join(' ')+' L'+tip.join(' ')+' L'+shift(tail,normal,wing).join(' ')+'" fill="none" stroke="#c5491c" stroke-width="'+(small?3:4.5)+'" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>';
+      out+='<path data-parallel-mark="" d="M'+shift(tail,normal,-wing).join(' ')+' L'+tip.join(' ')+' L'+shift(tail,normal,wing).join(' ')+'" fill="none" stroke="'+ink+'" stroke-width="'+(small?3:4.5)+'" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>';
     }
     if($('lengths').checked){
       const text=label(fmt(m.lengths[i])+' cm',...mid,font,'#304862');
