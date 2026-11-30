@@ -267,11 +267,34 @@ const shift=(p,u,d)=>[p[0]+u[0]*d,p[1]+u[1]*d];
 function label(text,x,y,size,color,italic=false){
   return '<text x="'+x+'" y="'+y+'" text-anchor="middle" dominant-baseline="central" font-family="'+(italic?'Georgia,serif':'sans-serif')+'" font-style="'+(italic?'italic':'normal')+'" font-size="'+size+'" font-weight="'+(italic?600:500)+'" fill="'+color+'" stroke="#fcfdff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">'+text+'</text>';
 }
+const labelMetrics=document.createElement('canvas').getContext('2d');
+function placeLength(text,font,anchor,normal,clearance,view,occupied){
+  labelMetrics.font='500 '+font+'px sans-serif';
+  const halfWidth=labelMetrics.measureText(text).width/2+2;
+  const halfHeight=font*.65+2;
+  const distance=clearance+Math.abs(normal[0])*halfWidth+Math.abs(normal[1])*halfHeight;
+  const preferred=shift(anchor,normal,distance);
+  // Expand each obstacle by the text extents so its center can be tested as a point.
+  const blocked=occupied.map(([l,r,t,b])=>[l-halfWidth,r+halfWidth,t-halfHeight,b+halfHeight]);
+  const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
+  const xs=[preferred[0],...blocked.flatMap(box=>box.slice(0,2))];
+  const ys=[preferred[1],...blocked.flatMap(box=>box.slice(2,4))];
+  let best=preferred,bestDistance=Infinity;
+  for(const x0 of xs)for(const y0 of ys){
+    const x=clamp(x0,halfWidth+1,view.w-halfWidth-1),y=clamp(y0,halfHeight+1,view.h-halfHeight-1);
+    const cost=(x-preferred[0])**2+(y-preferred[1])**2;
+    if(cost>=bestDistance||blocked.some(([l,r,t,b])=>x>l&&x<r&&y>t&&y<b))continue;
+    best=[x,y];bestDistance=cost;
+  }
+  occupied.push([best[0]-halfWidth-3,best[0]+halfWidth+3,best[1]-halfHeight-3,best[1]+halfHeight+3]);
+  return best;
+}
 function drawing(p,v,interactive=false,small=false){
   const pts=screen(p,v),m=Geometry.measure(p),n=p.length;
   const center=pts.reduce((a,q)=>[a[0]+q[0]/n,a[1]+q[1]/n],[0,0]);
   const turns=(pts[1][0]-pts[0][0])*(pts[2][1]-pts[1][1])-(pts[1][1]-pts[0][1])*(pts[2][0]-pts[1][0]);
   const ink='#225eae',font=small?12:16;
+  const occupied=[],lengthLabels=[];
   let out='<polygon '+(interactive?'data-body="" tabindex="0" role="button" aria-label="図形全体。矢印キーで移動、回転モードでは左右キーで回転" ':'')+'points="'+pts.map(q=>q.join(',')).join(' ')+'" fill="#5195ec" fill-opacity=".06" stroke="'+ink+'" stroke-width="'+(small?3.5:5.5)+'" stroke-linejoin="round"/>';
   if(n===4 && s.cs.some(c=>c.t==='diagonalLength'||c.t==='perpendicular')){
     for(let i=0;i<2;i++){
@@ -279,7 +302,7 @@ function drawing(p,v,interactive=false,small=false){
       out+='<path d="M'+a.join(' ')+' L'+b.join(' ')+'" stroke="#4275a2" stroke-width="2" stroke-dasharray="6 5"/>';
       if($('lengths').checked && s.cs.some(c=>c.t==='diagonalLength'&&c.a===i)){
         const pos=shift(a,[(b[0]-a[0]),(b[1]-a[1])],0.27);
-        out+=label(diagonal(i)+' '+fmt(m.diagonalLengths[i])+' cm',...pos,font-1,'#304862');
+        lengthLabels.push({text:diagonal(i)+' '+fmt(m.diagonalLengths[i])+' cm',font:font-1,anchor:pos,normal:[0,0],clearance:0});
       }
     }
   }
@@ -302,7 +325,6 @@ function drawing(p,v,interactive=false,small=false){
     const edgeLength=v.scale*m.lengths[i];
     const centerOfEdge=[(a[0]+b[0])/2,(a[1]+b[1])/2];
     const arrowSize=Math.min(small?9:20,edgeLength/(arrows===2?6:4));
-    const mid=shift(centerOfEdge,normal,(small?12:18)+(arrows?arrowSize*.6:0));
     const ticks=repeated.indexOf(edgeGroups[i])+1;
     for(let j=0;j<ticks;j++){
       const tickCenter=shift(centerOfEdge,d,(arrows?-edgeLength*.26:0)+5*(j-(ticks-1)/2));
@@ -314,11 +336,14 @@ function drawing(p,v,interactive=false,small=false){
       const tip=shift(center,arrowDirection,arrowSize*.5);
       const tail=shift(center,arrowDirection,-arrowSize*.5);
       const wing=arrowSize*.7;
-      out+='<path data-parallel-mark="" d="M'+shift(tail,normal,-wing).join(' ')+' L'+tip.join(' ')+' L'+shift(tail,normal,wing).join(' ')+'" fill="none" stroke="'+ink+'" stroke-width="'+(small?3:4.5)+'" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>';
+      const upper=shift(tail,normal,-wing),lower=shift(tail,normal,wing);
+      const [l,r,t,b]=bounds([upper,tip,lower]);
+      const gap=small?4:7;
+      occupied.push([l-gap,r+gap,t-gap,b+gap]);
+      out+='<path data-parallel-mark="" d="M'+upper.join(' ')+' L'+tip.join(' ')+' L'+lower.join(' ')+'" fill="none" stroke="'+ink+'" stroke-width="'+(small?3:4.5)+'" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>';
     }
     if($('lengths').checked){
-      const text=label(fmt(m.lengths[i])+' cm',...mid,font,'#304862');
-      out+=interactive?'<g data-edge="'+i+'">'+text+'</g>':text;
+      lengthLabels.push({text:fmt(m.lengths[i])+' cm',font,anchor:centerOfEdge,normal,clearance:arrows?arrowSize*.7+(small?5:8):6,edge:i});
     }
     const radius=Math.min(small?14:26,v.scale*m.lengths[i]*.22,v.scale*m.lengths[(i+n-1)%n]*.22);
     if($('angles').checked){
@@ -336,6 +361,11 @@ function drawing(p,v,interactive=false,small=false){
     out+='<g'+attrs+'><circle class="ring" cx="'+a[0]+'" cy="'+a[1]+'" r="'+(small?4.5:8)+'" fill="#fff" stroke="'+ink+'" stroke-width="4.5"/>';
     if(interactive)out+='<circle cx="'+a[0]+'" cy="'+a[1]+'" r="22" fill="transparent"/>';
     out+='</g>';
+  }
+  for(const item of lengthLabels){
+    const position=placeLength(item.text,item.font,item.anchor,item.normal,item.clearance,v,occupied);
+    const text=label(item.text,...position,item.font,'#304862');
+    out+=interactive && item.edge!==undefined?'<g data-edge="'+item.edge+'">'+text+'</g>':text;
   }
   return out;
 }
