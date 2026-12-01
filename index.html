@@ -25,6 +25,8 @@ aside h2{display:block}
   #conditions:empty{display:none}
   .modes{gap:4px}.modes button{padding:5px 9px;font-size:15px}
 }
+
+#pivotRow{margin-top:8px;grid-column:1/-1;justify-content:space-between}#pivotSelect{min-height:38px;padding:4px 7px;color:inherit;background:white;border:1px solid var(--line);border-radius:6px}
 </style>
 </head><body>
 <main>
@@ -35,7 +37,7 @@ aside h2{display:block}
 <button class="add" id="add">＋ 条件を追加</button>
 <div id="conditions"></div>
 <div class="divider"></div>
-<h3>操作</h3><div class="gestures" role="group" aria-label="作図面の操作"><button id="editMode" aria-pressed="true">変形・移動</button><button id="rotateMode" aria-pressed="false">回転</button></div><div class="divider"></div>
+<h3>操作</h3><div class="gestures" role="group" aria-label="作図面の操作"><button id="editMode" aria-pressed="true">変形・移動</button><button id="rotateMode" aria-pressed="false">回転</button></div><label id="pivotRow" hidden>回転の中心<select id="pivotSelect"><option value="0">頂点 A</option><option value="1">頂点 B</option><option value="2">頂点 C</option><option value="3" id="pivotD">頂点 D</option></select></label><div class="divider"></div>
 <h3>表示</h3>
 <label><input type="checkbox" id="lengths" checked>辺の長さ</label><label><input type="checkbox" id="angles">角度</label>
 </div></aside>
@@ -53,13 +55,19 @@ const Geometry = (() => {
     const n = p.length;
     const vectors = p.map((a,i) => delta(p[(i+1)%n],a));
     const lengths = vectors.map(v => Math.hypot(...v));
+    const turns=vectors.map((v,i)=>cross(vectors[(i+n-1)%n],v));
+    const areaTwice=p.reduce((sum,q,i)=>sum+cross(delta(q,p[0]),delta(p[(i+1)%n],p[0])),0);
+    const opposite=(a,b)=>a*b<0;
+    const crossed=n===4 && ((opposite(turns[0],turns[1]) && opposite(turns[2],turns[3])) ||
+                              (opposite(turns[1],turns[2]) && opposite(turns[3],turns[0])));
     const angles = vectors.map((v,i) => {
       const u = vectors[(i+n-1)%n];
-      return Math.atan2(Math.abs(cross(u,v)), -dot(u,v))/rad;
+      const smaller=Math.atan2(Math.abs(turns[i]),-dot(u,v))/rad;
+      return !crossed && turns[i]*areaTwice<0 ? 360-smaller : smaller;
     });
     const diagonals = n===4 ? [delta(p[2],p[0]),delta(p[3],p[1])] : [];
     const diagonalLengths = diagonals.map(v=>Math.hypot(...v));
-    return {vectors,lengths,angles,diagonals,diagonalLengths};
+    return {vectors,lengths,angles,diagonals,diagonalLengths,turns,areaTwice,crossed};
   }
   function sine(m,a,b) {
     return cross(m.vectors[a],m.vectors[b])/(m.lengths[a]*m.lengths[b]);
@@ -132,21 +140,29 @@ const Geometry = (() => {
     const p=points(x.map(v=>v*unit)), m=measure(p);
     if(!m.lengths.every(v=>v>0 && Number.isFinite(v)) || !conditions.every(c=>Math.abs(error(m,c))<1e-8)) return null;
     const turns=m.vectors.map((v,i)=>Math.sign(cross(v,m.vectors[(i+1)%p.length])));
+    if(p.length===4 && (drag || conditions.some(c=>c.t==='angle' && c.v>180)))return p;
     if(!turns[0] || !turns.every(v=>v===turns[0]) || !m.angles.every(v=>v>0.0001 && v<179.9999)) return null;
     return p;
   }
-  function seeds(n) {
-    if(n===3) return [
-      [[0,-1.2],[-.65,0],[.65,0]], [[0,-.4],[-1,0],[1,0]],
-      [[0,-Math.sqrt(3)/2],[-.5,0],[.5,0]], [[0,-.7],[-.7,0],[.7,0]],
-      [[-.7,-.9],[-.7,0],[.9,0]], [[.35,-.8],[-1,0],[1,0]]
-    ];
-    return [
-      [[-.85,-.55],[-.85,.55],[.85,.55],[.85,-.55]],
-      [[-.4,-.55],[-.9,.55],[.55,.55],[1.05,-.55]],
-      [[0,-.7],[-1,0],[0,.7],[1,0]], [[-.6,-.6],[-.6,.6],[.6,.6],[.6,-.6]],
-      [[-.42,-.65],[-.86,.58],[.93,.58],[.67,-.65]], [[-.7,-.72],[-.9,.56],[.8,.4],[.48,-.43]]
-    ];
+  // Smaller scores prefer shapes with fewer incidental symmetries.
+  // Properties forced by the constraints occur in every solution.
+  function specialness(p){
+    const m=measure(p);
+    const near=(difference,margin)=>Math.max(0,1-Math.abs(difference)/margin);
+    let score=0;
+    for(let i=0;i<p.length;i++){
+      score+=near(m.angles[i]-90,9);
+      for(let j=0;j<i;j++){
+        score+=near(Math.log(m.lengths[i]/m.lengths[j]),.09);
+        score+=near(m.angles[i]-m.angles[j],7);
+      }
+    }
+    if(p.length===4){
+      score+=near(sine(m,0,2),.13)+near(sine(m,1,3),.13);
+      score+=near(error(m,{t:'perpendicular'}),.13);
+      score+=near(Math.log(m.diagonalLengths[0]/m.diagonalLengths[1]),.09);
+    }
+    return score;
   }
   function diagnose(n, cs) {
     const diagonals=cs.filter(c=>c.t==='diagonalLength');
@@ -164,7 +180,7 @@ const Geometry = (() => {
       }
       const all=groups.map(g=>vals[g]), known=all.filter(v=>v!==null);
       const sum=known.reduce((a,b)=>a+b,0), total=(n-2)*180;
-      if(type==='angle' && (known.length===n ? Math.abs(sum-total)>1e-8 : (sum>=total || sum+180*(n-known.length)<=total))) return '内角の和が '+total+'° になるように、角度を見直してみよう。';
+      if(type==='angle' && (known.length===n ? Math.abs(sum-total)>1e-8 : (sum>=total || sum+(n===3?180:360)*(n-known.length)<=total))) return '内角の和が '+total+'° になるように、角度を見直してみよう。';
       if(type==='length' && known.length===n && Math.max(...known)*2>=sum-1e-12*sum) return 'いちばん長い辺は、残りの辺の長さの合計より短くする必要があります。';
     }
     return '';
@@ -172,40 +188,30 @@ const Geometry = (() => {
   function generate(n,cs,variation=0) {
     const issue=diagnose(n,cs);
     if(issue) return {figures:[],issue};
-    const base=seeds(n), figures=[], fallback=[];
+    const candidates=[];
     const absolute=cs.some(isFixedLength);
-    function consider(p) {
-      if(!p || figures.length>=6) return;
-      const m=measure(p);
-      if(figures.some(q=>{
-        const k=measure(q);
-        return m.angles.every((v,i)=>Math.abs(v-k.angles[i])<1.5) && m.lengths.every((v,i)=>Math.abs(Math.log((v/k.lengths[i])*(absolute?1:k.lengths[0]/m.lengths[0])))<0.045);
-      })) return;
-      figures.push(p);
-    }
-    function trySeed(s) {
-      const first=cs.find(isFixedLength), m=measure(s);
-      const factor=first?first.v/fixedLength(m,first):4;
-      const p=s.map(v=>v.map(x=>x*factor));
-      if(cs.every(c=>Math.abs(error(measure(p),c))<1e-10)) consider(p);
-      else fallback.push(s);
-    }
-    const roll=(s,k)=>s.map((_,i)=>s[(i+k)%n]);
-    for(const s of base) trySeed(s);
-    for(let k=1;k<n;k++) for(const s of base) trySeed(roll(s,k));
     let state=(1973+variation*7919)>>>0;
     const random=()=>((state=(Math.imul(1664525,state)+1013904223)>>>0)/4294967296);
-    if(variation && figures.length>=3) figures.splice(0,2);
-    // Try varied constructions before projecting generic templates.
-    for(let i=0;i<36 && figures.length<6;i++) {
-      const w=.35+.85*random(), h=.3+.95*random(), skew=random()*.65-.32;
-      const shape=n===3?[[skew,-h],[-w,0],[w,0]]:[[-w+skew,-h],[-w,.5],[w,.5],[w+skew,-h]];
-      if(i%2===0 && n===3) shape[0][0]=0;
-      trySeed(roll(shape,i%n));
+    const reflex=cs.find(c=>c.t==='angle' && c.v>180);
+    for(let i=0;i<48;i++){
+      // Perturb each vertex independently before fitting the requested constraints.
+      const template=n===3?[[0,-1],[-1,.55],[1,.55]]:[[-.7,-.7],[-.9,.6],[.9,.7],[.65,-.75]];
+      const seed=template.map(([x,y])=>[x+(random()-.5)*.95,y+(random()-.5)*.9]);
+      if(reflex){
+        const j=reflex.a,prev=seed[(j+3)%4],next=seed[(j+1)%4],far=seed[(j+2)%4];
+        seed[j]=far.map((v,k)=>(prev[k]+next[k])*.32+v*.36);
+      }
+      const p=fit(seed,cs);
+      if(p)candidates.push({p,score:specialness(p),m:measure(p)});
     }
-    for(const s of fallback) {
+    candidates.sort((a,b)=>a.score-b.score);
+    const figures=[],selected=[];
+    for(const candidate of candidates){
+      const m=candidate.m;
+      if(selected.some(k=>m.angles.every((v,i)=>Math.abs(v-k.angles[i])<1.5) &&
+        m.lengths.every((v,i)=>Math.abs(Math.log((v/k.lengths[i])*(absolute?1:k.lengths[0]/m.lengths[0])))<.045)))continue;
+      figures.push(candidate.p);selected.push(m);
       if(figures.length===6)break;
-      consider(fit(s,cs));
     }
     return {figures,issue:figures.length?'':'この条件に合う図形を見つけられませんでした。条件を一つ外して確かめよう。'};
   }
@@ -215,10 +221,10 @@ const Geometry = (() => {
     const result=fit(seed,conditions,{i:index,to:target});
     if(!result) return null;
     const orientation=q=>Math.sign(cross(delta(q[1],q[0]), delta(q[2],q[1])));
-    if(orientation(result)!==orientation(p))return null;
+    if(p.length===3 && orientation(result)!==orientation(p))return null;
     return result;
   }
-  return {generate,measure,error,move};
+  return {generate,measure,error,move,specialness};
 })();
 </script><script>'use strict';
 const $=id=>document.getElementById(id);
@@ -226,9 +232,9 @@ const paths={examples:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="1
 const icon=k=>'<svg class="ico" aria-hidden="true" viewBox="0 0 24 24">'+paths[k]+'</svg>';
 document.querySelectorAll('[data-ico]').forEach(el=>el.innerHTML=icon(el.dataset.ico));
 document.querySelectorAll('nav svg').forEach(el=>el.setAttribute('aria-hidden','true'));
-const initial={3:[[0,-2.7],[-3.5,2],[4,2]],4:[[-2.4,-2.2],[-3.2,2.2],[3.2,2.2],[2.5,-1.9]]};
+const initial={3:[[-1.35,-2.8],[-3.5,2],[4,1.5]],4:[[-1.45,-2.7],[-3.6,.85],[2.8,2.6],[3.45,-.7]]};
 const copy=p=>p.map(q=>[...q]);
-const model=n=>({n,p:copy(initial[n]),cs:[],issue:'',variation:0});
+const model=n=>({n,p:copy(initial[n]),cs:[],issue:'',variation:0,pivot:0});
 const models={3:model(3),4:model(4)};
 let rotating=false;
 let s=models[3], camera, drag=null;
@@ -291,7 +297,7 @@ function placeLength(text,font,anchor,normal,clearance,view,occupied){
 function drawing(p,v,interactive=false,small=false){
   const pts=screen(p,v),m=Geometry.measure(p),n=p.length;
   const center=pts.reduce((a,q)=>[a[0]+q[0]/n,a[1]+q[1]/n],[0,0]);
-  const turns=(pts[1][0]-pts[0][0])*(pts[2][1]-pts[1][1])-(pts[1][1]-pts[0][1])*(pts[2][0]-pts[1][0]);
+  const turns=m.areaTwice;
   const ink='#225eae',font=small?12:16;
   const occupied=[],lengthLabels=[];
   let out='<polygon '+(interactive?'data-body="" tabindex="0" role="button" aria-label="図形全体。矢印キーで移動、回転モードでは左右キーで回転" ':'')+'points="'+pts.map(q=>q.join(',')).join(' ')+'" fill="#5195ec" fill-opacity=".06" stroke="'+ink+'" stroke-width="'+(small?3.5:5.5)+'" stroke-linejoin="round"/>';
@@ -310,7 +316,7 @@ function drawing(p,v,interactive=false,small=false){
         lengthLabels.push({text:diagonal(i)+' '+fmt(m.diagonalLengths[i])+' cm',font:font-1,anchor:pos,normal:[0,0],clearance:0});
       }
     }
-    if(Math.abs(Geometry.error(m,{t:'perpendicular'}))<1e-8){
+    if(!m.crossed && m.angles.every(v=>v<=180) && Math.abs(Geometry.error(m,{t:'perpendicular'}))<1e-8){
       // Project B onto AC. Its projection is the intersection of the perpendicular diagonals.
       const [a,b,c,d]=pts,u=unit(c[0]-a[0],c[1]-a[1]);
       const projection=(b[0]-a[0])*u[0]+(b[1]-a[1])*u[1];
@@ -346,7 +352,8 @@ function drawing(p,v,interactive=false,small=false){
       const tickCenter=shift(centerOfEdge,d,(arrows?-edgeLength*.26:0)+5*(j-(ticks-1)/2));
       out+='<path d="M'+shift(tickCenter,normal,-4).join(' ')+' L'+shift(tickCenter,normal,4).join(' ')+'" stroke="'+ink+'" stroke-width="2" pointer-events="none"/>';
     }
-    const arrowDirection=i<2?d:[-d[0],-d[1]];
+    const ref=m.vectors[i%2];
+    const arrowDirection=d[0]*ref[0]+d[1]*ref[1]>=0?d:[-d[0],-d[1]];
     for(let j=0;j<arrows;j++){
       const center=shift(centerOfEdge,arrowDirection,arrowSize*.8*(j-(arrows-1)/2));
       const tip=shift(center,arrowDirection,arrowSize*.5);
@@ -371,17 +378,18 @@ function drawing(p,v,interactive=false,small=false){
       if(interactive)out+='<g data-angle="'+i+'">';
       if(!isRight){
         const from=shift(a,back,radius),to=shift(a,d,radius);
-        out+='<path d="M'+from.join(' ')+' A'+radius+' '+radius+' 0 0 '+(turns>0?0:1)+' '+to.join(' ')+'" fill="none" stroke="#a56b25" stroke-width="1.5"/>';
+        out+='<path d="M'+from.join(' ')+' A'+radius+' '+radius+' 0 '+(m.angles[i]>180?1:0)+' '+((m.crossed?m.turns[i]:turns)>0?0:1)+' '+to.join(' ')+'" fill="none" stroke="#a56b25" stroke-width="1.5"/>';
       }
-      const bis=unit(d[0]+back[0],d[1]+back[1]),pos=shift(a,bis,radius+(small?9:14));
+      const bis=unit(d[0]+back[0],d[1]+back[1]),pos=shift(a,bis,(m.angles[i]>180?-1:1)*(radius+(small?9:14)));
       out+=label(fmt(m.angles[i])+'°',...pos,font-1,'#905817');
       if(interactive)out+='</g>';
     }
     const away=unit(a[0]-center[0],a[1]-center[1]),name=shift(a,away,small?15:23);
     const vertexLabel=label(letter(i),...name,small?16:24,ink,true);
     out+=interactive?'<g data-angle="'+i+'">'+vertexLabel+'</g>':vertexLabel;
-    const attrs=interactive?' data-v="'+i+'" tabindex="0" role="button" aria-label="頂点 '+letter(i)+'。タップで角度を設定、ドラッグで移動"':'';
+    const attrs=interactive?' data-v="'+i+'" tabindex="0" role="button" aria-label="頂点 '+letter(i)+(rotating?'。タップで回転の中心に設定':'。タップで角度を設定、ドラッグで移動')+'"':'';
     out+='<g'+attrs+'><circle class="ring" cx="'+a[0]+'" cy="'+a[1]+'" r="'+(small?4.5:8)+'" fill="#fff" stroke="'+ink+'" stroke-width="4.5"/>';
+    if(interactive && rotating && i===s.pivot)out+='<circle cx="'+a[0]+'" cy="'+a[1]+'" r="14" fill="none" stroke="'+ink+'" stroke-width="2" stroke-dasharray="3 2"/>';
     if(interactive)out+='<circle cx="'+a[0]+'" cy="'+a[1]+'" r="22" fill="transparent"/>';
     out+='</g>';
   }
@@ -410,9 +418,10 @@ function renderConditions(){
 function apply(){
   drag=null;
   const result=Geometry.generate(s.n,s.cs);
-  s.issue=result.issue;
   const measured=Geometry.measure(s.p);
-  if(result.figures.length && !s.cs.every(c=>Math.abs(Geometry.error(measured,c))<1e-8)){
+  const matches=s.cs.every(c=>Math.abs(Geometry.error(measured,c))<1e-8);
+  s.issue=matches?'':result.issue;
+  if(result.figures.length && (!matches || Geometry.specialness(s.p)>Geometry.specialness(result.figures[0])+.1)){
     s.p=copy(result.figures[0]);
   }
   renderConditions();resize();
@@ -434,14 +443,19 @@ function directEdit(type,i){
   const v=Number(fmt(type==='length'?measures.lengths[i]:measures.angles[i]));
   editor(index<0?null:index,{t:type,a:i,v});
 }
-function applyRigid(base,dx,dy,theta=0){
-  const count=base.length;
-  const center=base.reduce((c,p)=>[c[0]+p[0]/count,c[1]+p[1]/count],[0,0]);
-  const cos=Math.cos(theta),sin=Math.sin(theta);
+function applyRigid(base,dx,dy,theta=null,preferredScale=camera.scale){
+  const center=base[s.pivot],cos=Math.cos(theta),sin=Math.sin(theta);
   const rotated=base.map(([x,y])=>[center[0]+(x-center[0])*cos-(y-center[1])*sin,center[1]+(x-center[0])*sin+(y-center[1])*cos]);
-  const [l,r,t,b]=bounds(rotated),pad=35;
-  // Keep the whole rigid figure visible, even when a wide figure turns upright.
-  camera.scale=Math.min(camera.scale,(camera.w-2*pad)/(r-l),(camera.h-2*pad)/(b-t));
+  const [l,r,t,b]=bounds(rotated),pad=27;
+  if(theta!==null){
+    // Zoom about the chosen vertex only if an edge would leave the board.
+    const [px,py]=screen([center],camera)[0];
+    const room=(pixels,extent)=>extent>0?Math.max(1,pixels)/extent:Infinity;
+    camera.scale=Math.min(preferredScale,room(px-pad,center[0]-l),room(camera.w-pad-px,r-center[0]),
+      room(py-pad,center[1]-t),room(camera.h-pad-py,b-center[1]));
+    camera.x=px-center[0]*camera.scale;camera.y=py-center[1]*camera.scale;
+    s.p=rotated;paint();return;
+  }
   const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));
   const x=clamp(dx,(pad-camera.x)/camera.scale-l,(camera.w-pad-camera.x)/camera.scale-r);
   const y=clamp(dy,(pad-camera.y)/camera.scale-t,(camera.h-pad-camera.y)/camera.scale-b);
@@ -452,9 +466,17 @@ function setMode(rotate){
   rotating=rotate;drag=null;
   $('editMode').setAttribute('aria-pressed',String(!rotate));
   $('rotateMode').setAttribute('aria-pressed',String(rotate));
-  $('how').textContent=rotate?'図形の端をつかみ、中心のまわりにドラッグして回転。':normalHint;
+  $('pivotRow').hidden=!rotate;
+  $('pivotD').hidden=$('pivotD').disabled=s.n===3;
+  $('pivotSelect').value=String(s.pivot);
+  $('how').textContent=rotate?'中心にする頂点を選び、別の頂点や辺をドラッグして回転。':normalHint;
+  paint();
   board.classList.toggle('rotating',rotate);
 }
+function selectPivot(i){
+  s.pivot=i;$('pivotSelect').value=String(i);paint();
+}
+$('pivotSelect').onchange=()=>selectPivot(Number($('pivotSelect').value));
 $('editMode').onclick=()=>setMode(false);$('rotateMode').onclick=()=>setMode(true);
 board.onpointerdown=e=>{
   const hit=e.target.closest('[data-v],[data-edge],[data-angle],[data-body]');
@@ -463,10 +485,10 @@ board.onpointerdown=e=>{
   const d=hit.dataset,q=pointer(e),base=copy(s.p);
   const i=Number(d.v??d.edge??d.angle??0);
   const kind=rotating?'rotate':d.v!==undefined?'vertex':d.angle!==undefined?'angle':d.edge!==undefined?'edge':'body';
-  const center=base.reduce((c,p)=>[c[0]+p[0]/base.length,c[1]+p[1]/base.length],[0,0]);
+  const center=base[s.pivot];
   // Measure rotation in screen coordinates so auto-fitting cannot shift the pointer's pivot.
   const pivot=screen([center],camera)[0],box=board.getBoundingClientRect();
-  drag={kind,id:e.pointerId,i,q,base,x:e.clientX,y:e.clientY,moved:false,pivot:[pivot[0]+box.left,pivot[1]+box.top]};
+  drag={kind,scale:camera.scale,hitVertex:d.v!==undefined||d.angle!==undefined,id:e.pointerId,i,q,base,x:e.clientX,y:e.clientY,moved:false,pivot:[pivot[0]+box.left,pivot[1]+box.top]};
   board.setPointerCapture(e.pointerId);
 };
 board.onpointermove=e=>{
@@ -475,9 +497,10 @@ board.onpointermove=e=>{
   if(!g.moved && Math.hypot(e.clientX-g.x,e.clientY-g.y)<5)return;
   g.moved=true;
   if(g.kind==='rotate'){
+    if(g.hitVertex && g.i===s.pivot)return;
     const [cx,cy]=g.pivot;
     const angle=Math.atan2(e.clientY-cy,e.clientX-cx)-Math.atan2(g.y-cy,g.x-cx);
-    applyRigid(g.base,0,0,angle);
+    applyRigid(g.base,0,0,angle,g.scale);
   }else{
     const q=pointer(e),dx=q[0]-g.q[0],dy=q[1]-g.q[1];
     if(g.kind==='vertex')move(g.base,g.i,[g.base[g.i][0]+dx,g.base[g.i][1]+dy]);
@@ -487,12 +510,16 @@ board.onpointermove=e=>{
 board.onpointerup=e=>{
   if(!drag||drag.id!==e.pointerId)return;
   const g=drag;drag=null;
+  if(!g.moved && g.kind==='rotate' && g.hitVertex)selectPivot(g.i);
   if(!g.moved && (g.kind==='vertex'||g.kind==='angle'||g.kind==='edge'))directEdit(g.kind==='edge'?'length':'angle',g.i);
 };
 board.onpointercancel=board.onlostpointercapture=e=>{if(drag?.id===e.pointerId)drag=null};
 board.onkeydown=e=>{
   const el=e.target.closest('[data-v],[data-edge],[data-body]');if(!el)return;
   const d=el.dataset;
+  if(rotating && d.v!==undefined && (e.key==='Enter'||e.key===' ')){
+    e.preventDefault();selectPivot(+d.v);board.querySelector('[data-v="'+d.v+'"]')?.focus();return;
+  }
   if(!rotating && (e.key==='Enter'||e.key===' ')&&(d.v!==undefined||d.edge!==undefined)){
     e.preventDefault();directEdit(d.v!==undefined?'angle':'length',Number(d.v??d.edge));return;
   }
@@ -542,7 +569,8 @@ function editor(index=null,preset=null){
     e.preventDefault();const t=$('type').value,c={t,a:Number($('lhs')?.value??0)};
     if($('val')){
       c.v=$('val').valueAsNumber;
-      if(!Number.isFinite(c.v)||c.v<=0||(t==='angle'&&c.v>=180)){ $('error').textContent=t==='angle'?'0°より大きく180°より小さい角を入力してください。':'0より大きい長さを入力してください。';return}
+      const limit=s.n===4?360:180;
+      if(!Number.isFinite(c.v)||c.v<=0||(t==='angle'&&(c.v>=limit||c.v===180))){ $('error').textContent=t==='angle'?(s.n===4?'0°から360°の間で、180°以外の角を入力してください。':'0°より大きく180°より小さい角を入力してください。'):'0より大きい長さを入力してください。';return}
     }else if($('rhs'))c.b=+$('rhs').value;
     if(s.cs.some((v,i)=>i!==index && v.t===t && (c.v!==undefined?v.v===c.v&&v.a===c.a:(v.a===c.a&&v.b===c.b)||(v.a===c.b&&v.b===c.a)))){$('error').textContent='同じ条件が設定されています。';return}
     if(index===null)s.cs.push(c);else s.cs[index]=c;
@@ -552,7 +580,7 @@ function editor(index=null,preset=null){
 $('add').onclick=()=>editor();
 for(const btn of document.querySelectorAll('[data-n]'))btn.onclick=()=>{
   if(+btn.dataset.n===s.n)return;drag=null;s=models[+btn.dataset.n];
-  document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.n===s.n)));renderConditions();resize();
+  document.querySelectorAll('[data-n]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.n===s.n)));setMode(rotating);renderConditions();resize();
 };
 for(const key of ['lengths','angles'])$(key).onchange=paint;
 function gallery(){
